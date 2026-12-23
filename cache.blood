@@ -1,0 +1,166 @@
+namespace oxc
+
+@derive(Copy, Eq)
+pub enum Kind {
+    Missing
+    File
+    Dir
+    Other
+}
+
+pub struct PackageJson {
+    pub path: str
+    pub dir: str
+    pub value: std.json.Value
+}
+
+pub struct TsConfig {
+    pub path: str
+    pub dir: str
+    pub base_url: str
+    pub has_base_url: bool
+    pub paths: Vec<(str, Vec<str>)>
+}
+
+pub struct Cache {
+    pub kinds: Map<str, Kind>
+    pub realpaths: Map<str, str>
+    pub packages: Map<str, Option<PackageJson>>
+    pub tsconfigs: Map<str, Option<TsConfig>>
+}
+
+pub fn Cache.new() -> Cache {
+    Cache {
+        kinds: Map.new()
+        realpaths: Map.new()
+        packages: Map.new()
+        tsconfigs: Map.new()
+    }
+}
+
+pub fn Cache.clear(mut c: Cache) {
+    c.kinds = Map.new()
+    c.realpaths = Map.new()
+    c.packages = Map.new()
+    c.tsconfigs = Map.new()
+}
+
+pub fn kind_of(mut cache: Cache, path: str, follow: bool) -> Kind needs { std.sys.Fs } {
+    if cache.kinds.get_cloned(path) is .Some(k) {
+        if !follow {
+            return k
+        }
+    }
+    let k = stat_kind(path, follow)
+    cache.kinds.insert(path.clone(), k)
+    k
+}
+
+priv fn stat_kind(path: str, follow: bool) -> Kind needs { std.sys.Fs } {
+    let st = try {
+        std.sys.Fs.stat(path)?
+    } catch {
+        std.sys.IoError { .. } => return .Missing
+    }
+    if st.kind is .File {
+        return .File
+    }
+    if st.kind is .Dir {
+        return .Dir
+    }
+    if st.kind is .Symlink {
+        if !follow {
+            return .Other
+        }
+        let real = try {
+            std.sys.Fs.resolve(path)?
+        } catch {
+            std.sys.IoError { .. } => return .Missing
+        }
+        let st2 = try {
+            std.sys.Fs.stat(real)?
+        } catch {
+            std.sys.IoError { .. } => return .Missing
+        }
+        if st2.kind is .File {
+            return .File
+        }
+        if st2.kind is .Dir {
+            return .Dir
+        }
+        return .Other
+    }
+    .Other
+}
+
+pub fn is_file(mut cache: Cache, path: str, follow: bool) -> bool needs { std.sys.Fs } {
+    kind_of(mut cache, path, follow) is .File
+}
+
+pub fn is_dir(mut cache: Cache, path: str, follow: bool) -> bool needs { std.sys.Fs } {
+    kind_of(mut cache, path, follow) is .Dir
+}
+
+pub fn realpath(mut cache: Cache, path: str) -> str needs { std.sys.Fs } {
+    if cache.realpaths.get_cloned(path) is .Some(p) {
+        return p
+    }
+    let resolved = try {
+        std.sys.Fs.resolve(path)?
+    } catch {
+        std.sys.IoError { .. } => path.clone()
+    }
+    cache.realpaths.insert(path.clone(), resolved.clone())
+    resolved
+}
+
+pub fn read_package_json(mut cache: Cache, dir: str) -> Option<PackageJson> needs { std.sys.Fs } {
+    if cache.packages.get_cloned(dir) is .Some(hit) {
+        return hit
+    }
+    let path = std.path.join(dir, "package.json")
+    if !is_file(mut cache, path, true) {
+        cache.packages.insert(dir.clone(), .None)
+        return .None
+    }
+    let text = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => {
+            cache.packages.insert(dir.clone(), .None)
+            return .None
+        }
+        std.Malformed { .. } => {
+            cache.packages.insert(dir.clone(), .None)
+            return .None
+        }
+    }
+    let value = try {
+        parse_jsonc(text)?
+    } catch {
+        std.json.Bad { .. } => {
+            cache.packages.insert(dir.clone(), .None)
+            return .None
+        }
+    }
+    let pkg = PackageJson { path, dir: dir.clone(), value }
+    cache.packages.insert(dir.clone(), .Some(pkg.clone()))
+    .Some(pkg)
+}
+
+pub fn find_package_json(mut cache: Cache, start: str) -> Option<PackageJson> needs { std.sys.Fs } {
+    let dir = start.clone()
+    loop {
+        if file_name(dir) == "node_modules" {
+            return .None
+        }
+        if read_package_json(mut cache, dir) is .Some(pkg) {
+            return .Some(pkg.clone())
+        }
+        let .Some(p) = parent(dir) else { return .None }
+        if p == dir {
+            return .None
+        }
+        dir = p
+    }
+}

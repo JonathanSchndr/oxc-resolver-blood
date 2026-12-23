@@ -1,0 +1,11 @@
+wrote /tmp/oxc-resolver-blood-corpus
+binary_size_blood_bytes=411992
+binary_size_rust_bytes=1347120
+== blood cold ==
+queries=25 iters=1000 resolved=25000 elapsed_ns=299599688 warm=false
+== rust cold ==
+queries=25 iters=1000 resolved=25000 elapsed_ns=218565693 warm=false
+== blood warm ==
+queries=25 iters=1000 resolved=25000 elapsed_ns=199170608 warm=true
+== rust warm ==
+queries=25 iters=1000 resolved=25000 elapsed_ns=30777475 warm=true

@@ -1,0 +1,4 @@
+wrote /tmp/oxc-resolver-blood-corpus
+import: 22 identical paths, 3 identical failures, 0 mismatches
+require: 22 identical paths, 3 identical failures, 0 mismatches
+parity: pass

@@ -1,0 +1,26 @@
+# from_dir<TAB>specifier  (from_dir is relative to fixtures/corpus)
+app/src	./util
+app/src	./util.ts
+app/src	./nested
+app/src	./data.json
+app/src	./esm.mjs
+app/src	./cjs.cjs
+app/src	../src/index
+app/src	./missing
+app/src	foo
+app/src	foo/lib/extra
+app/src	exp
+app/src	exp/feat/one
+app/src	@scope/pkg
+app/src	@scope/pkg/sub
+app/src	bar
+app/src	onlyindex
+app/src	#internal
+app/src	#feat/alpha
+app/src	@lib/math
+app/src	@app
+app/src	not-a-package
+app/src/deep	./file
+app/src/deep	local
+app	./src/index.ts
+app/src	/this/does/not/exist

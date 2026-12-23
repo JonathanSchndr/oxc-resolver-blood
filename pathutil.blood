@@ -1,0 +1,211 @@
+namespace oxc
+
+pub fn is_abs(p: str) -> bool {
+    p.starts_with("/")
+}
+
+pub fn is_relative_spec(s: str) -> bool {
+    s == "." || s == ".." || s.starts_with("./") || s.starts_with("../")
+}
+
+pub fn is_hash_spec(s: str) -> bool {
+    s.starts_with("#")
+}
+
+pub fn normalize(p: str) -> str {
+    std.path.normalize(p)
+}
+
+pub fn join(base: str, child: str) -> str {
+    std.path.normalize(std.path.join(base, child))
+}
+
+pub fn parent(p: str) -> Option<str> {
+    try {
+        .Some(std.path.parent(p)?)
+    } catch {
+        NotFound => .None
+    }
+}
+
+pub fn file_name(p: str) -> str {
+    try {
+        std.path.file_name(p)?
+    } catch {
+        NotFound => ""
+    }
+}
+
+pub fn add_extension(p: str, ext: str) -> str {
+    let out = p.clone()
+    out.push(ext)
+    out
+}
+
+pub fn add_name_and_extension(dir: str, name: str, ext: str) -> str {
+    let joined = std.path.join(dir, name)
+    add_extension(joined, ext)
+}
+
+/// Split a bare specifier into package name and subpath (`/foo` or empty).
+pub fn parse_package_specifier(specifier: str) -> (str, str) {
+    let b: [u8] = specifier
+    let sep: Option<u64> = .None
+    for i in 0..b.len() {
+        if b[i] == '/' {
+            sep = .Some(i)
+            break
+        }
+    }
+    if specifier.starts_with("@") {
+        if sep is .Some(first) {
+            let rest_start = first + 1
+            let second: Option<u64> = .None
+            for i in rest_start..b.len() {
+                if b[i] == '/' {
+                    second = .Some(i)
+                    break
+                }
+            }
+            sep = second
+        }
+    }
+    if sep is .Some(i) {
+        let name: view str = specifier[0..i]
+        let sub: view str = specifier[i..]
+        return (name.to_owned(), sub.to_owned())
+    }
+    (specifier.clone(), "")
+}
+
+pub fn dot_subpath(subpath: str) -> str {
+    if subpath.is_empty() {
+        return "."
+    }
+    if subpath.starts_with(".") {
+        return subpath.clone()
+    }
+    let out = "."
+    out.push(subpath)
+    out
+}
+
+pub fn strip_query_fragment(specifier: str) -> str {
+    let b: [u8] = specifier
+    let skip: u64 = 0
+    if b.len() > 0 {
+        let c = b[0]
+        if c == '/' || c == '.' || c == '#' {
+            skip = 1
+        }
+    }
+    let i = skip
+    while i < b.len() {
+        if b[i] == '?' || b[i] == '#' {
+            let head: view str = specifier[0..i]
+            return head.to_owned()
+        }
+        i += 1
+    }
+    specifier.clone()
+}
+
+pub fn inside_node_modules(p: str) -> bool {
+    p.contains("/node_modules/") || p.ends_with("/node_modules") || file_name(p) == "node_modules"
+}
+
+/// Invalid exports target: empty, `.`, `..`, or `node_modules` segments after the leading `.`.
+pub fn invalid_exports_target(target: str) -> bool {
+    if !target.starts_with("./") {
+        return true
+    }
+    let rest: view str = target[2..]
+    if rest.is_empty() {
+        return false
+    }
+    let parts = rest.to_owned().split("/")
+    for part in parts {
+        if part.is_empty() || part == "." || part == ".." {
+            return true
+        }
+        if ascii_eq_ignore_case(part, "node_modules") {
+            return true
+        }
+    }
+    false
+}
+
+priv fn ascii_eq_ignore_case(a: str, b: str) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let aa: [u8] = a
+    let bb: [u8] = b
+    for i in 0..aa.len() {
+        if ascii_lower(aa[i]) != ascii_lower(bb[i]) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn ascii_lower(c: u8) -> u8 {
+    if c >= 'A' && c <= 'Z' {
+        return c + 32
+    }
+    c
+}
+
+pub fn pattern_key_compare(key_a: str, key_b: str) -> i64 {
+    if key_a.is_empty() {
+        return 1
+    }
+    let a_star = find_byte(key_a, '*')
+    let b_star = find_byte(key_b, '*')
+    let base_a = if a_star is .Some(p) { p + 1 } else { key_a.len() }
+    let base_b = if b_star is .Some(p) { p + 1 } else { key_b.len() }
+    if base_a > base_b {
+        return -1
+    }
+    if base_b > base_a {
+        return 1
+    }
+    if a_star is .None {
+        return 1
+    }
+    if b_star is .None {
+        return -1
+    }
+    if key_a.len() > key_b.len() {
+        return -1
+    }
+    if key_b.len() > key_a.len() {
+        return 1
+    }
+    0
+}
+
+pub fn find_byte(s: str, needle: u8) -> Option<u64> {
+    let b: [u8] = s
+    for i in 0..b.len() {
+        if b[i] == needle {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn count_byte(s: str, needle: u8) -> u64 {
+    let b: [u8] = s
+    let n: u64 = 0
+    for i in 0..b.len() {
+        if b[i] == needle {
+            n += 1
+        }
+    }
+    n
+}
+
+pub fn replace_star(target: str, matched: str) -> str {
+    target.replace("*", matched)
+}

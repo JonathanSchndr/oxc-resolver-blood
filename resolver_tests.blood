@@ -1,0 +1,93 @@
+namespace oxc
+
+test "jsonc strips comments and trailing commas" {
+    let raw = "{\n  // line\n  \"a\": 1, /* block */\n  \"b\": [1, 2,],\n}\n"
+    let v = parse_jsonc(raw)?
+    let a = json_field(v, "a") ?? std.json.Value.Null
+    assert a.as_u64() == .Some(1)
+}
+
+test "package specifier splits scoped names" {
+    let p = parse_package_specifier("@scope/pkg/sub/path")
+    assert p.0 == "@scope/pkg"
+    assert p.1 == "/sub/path"
+    let q = parse_package_specifier("foo")
+    assert q.0 == "foo"
+    assert q.1 == ""
+}
+
+test "relative resolve finds ts and index" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/src")?
+        std.sys.write_text("/app/src/util.ts", "export const n = 1\n")?
+        std.sys.Fs.make_dir_all("/app/src/nested")?
+        std.sys.write_text("/app/src/nested/index.ts", "export const n = 2\n")?
+        let cache = Cache.new()
+        let options = default_options()
+        let a = resolve(mut cache, options, "/app/src", "./util")?
+        assert a == "/app/src/util.ts"
+        let b = resolve(mut cache, options, "/app/src", "./nested")?
+        assert b == "/app/src/nested/index.ts"
+    }
+}
+
+test "bare specifier walks node_modules and reads main" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/src")?
+        std.sys.Fs.make_dir_all("/app/node_modules/foo")?
+        std.sys.write_text("/app/node_modules/foo/package.json", "{\"name\":\"foo\",\"main\":\"lib.js\"}")?
+        std.sys.write_text("/app/node_modules/foo/lib.js", "module.exports = 1\n")?
+        let cache = Cache.new()
+        let got = resolve(mut cache, default_options(), "/app/src", "foo")?
+        assert got == "/app/node_modules/foo/lib.js"
+    }
+}
+
+test "exports import condition wins" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app")?
+        std.sys.Fs.make_dir_all("/app/node_modules/exp")?
+        std.sys.write_text("/app/node_modules/exp/package.json", "{\"name\":\"exp\",\"exports\":{\".\":{\"import\":\"./esm.js\",\"require\":\"./cjs.js\",\"default\":\"./def.js\"}}}")?
+        std.sys.write_text("/app/node_modules/exp/esm.js", "export default 1\n")?
+        std.sys.write_text("/app/node_modules/exp/cjs.js", "module.exports = 1\n")?
+        std.sys.write_text("/app/node_modules/exp/def.js", "module.exports = 2\n")?
+        let cache = Cache.new()
+        let got = resolve(mut cache, default_options(), "/app", "exp")?
+        assert got == "/app/node_modules/exp/esm.js"
+        let cache2 = Cache.new()
+        let got2 = resolve(mut cache2, default_options().with_require(), "/app", "exp")?
+        assert got2 == "/app/node_modules/exp/cjs.js"
+    }
+}
+
+test "hash imports resolve inside the package" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/src")?
+        std.sys.write_text("/app/package.json", "{\"name\":\"app\",\"imports\":{\"#internal\":\"./src/hidden.ts\"}}")?
+        std.sys.write_text("/app/src/hidden.ts", "export const n = 1\n")?
+        let cache = Cache.new()
+        let got = resolve(mut cache, default_options(), "/app/src", "#internal")?
+        assert got == "/app/src/hidden.ts"
+    }
+}
+
+test "tsconfig paths alias" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/src/lib")?
+        std.sys.write_text("/app/src/lib/math.ts", "export const n = 1\n")?
+        std.sys.write_text("/app/tsconfig.json", "{\"compilerOptions\":{\"baseUrl\":\".\",\"paths\":{\"@lib/*\":[\"src/lib/*\"]}}}")?
+        let cache = Cache.new()
+        let options = default_options().with_tsconfig("/app/tsconfig.json")
+        let got = resolve(mut cache, options, "/app/src", "@lib/math")?
+        assert got == "/app/src/lib/math.ts"
+    }
+}
+
+test "missing specifier is not found" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app")?
+        let cache = Cache.new()
+        let r = try { resolve(mut cache, default_options(), "/app", "./nope")? } catch { Error.NotFound { .. } => "missing", _ => "other" }
+        assert r == "missing"
+    }
+}

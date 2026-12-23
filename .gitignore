@@ -1,0 +1,13 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/oxc-resolver-blood
+/target
+bench/rust-oxc-resolver/target
+fixtures/corpus
+results/*.json

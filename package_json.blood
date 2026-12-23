@@ -1,0 +1,76 @@
+namespace oxc
+
+pub fn pkg_field(pkg: PackageJson, key: str) -> Option<std.json.Value> {
+    json_field(pkg.value, key)
+}
+
+pub fn pkg_name(pkg: PackageJson) -> Option<str> {
+    if pkg_field(pkg, "name") is .Some(v) {
+        return v.as_str()
+    }
+    .None
+}
+
+pub fn pkg_main_fields(pkg: PackageJson, fields: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for field in fields {
+        if pkg_field(pkg, field) is .Some(v) {
+            if v.as_str() is .Some(s) {
+                if !s.is_empty() {
+                    out.push(s)
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn pkg_exports(pkg: PackageJson) -> Option<std.json.Value> {
+    pkg_field(pkg, "exports")
+}
+
+pub fn pkg_imports(pkg: PackageJson) -> Option<std.json.Value> {
+    pkg_field(pkg, "imports")
+}
+
+@derive(Copy, Eq)
+pub enum ExportsKeys {
+    Conditions
+    Subpaths
+    Mixed
+}
+
+pub fn exports_keys(v: std.json.Value) -> ExportsKeys {
+    if !v.is_object() {
+        return .Conditions
+    }
+    let keys = json_keys(v)
+    if keys.is_empty() {
+        return .Conditions
+    }
+    let first_sub = keys[0].starts_with(".") || keys[0].starts_with("#")
+    for i in 1..keys.len() {
+        let sub = keys[i].starts_with(".") || keys[i].starts_with("#")
+        if sub != first_sub {
+            return .Mixed
+        }
+    }
+    if first_sub {
+        .Subpaths
+    } else {
+        .Conditions
+    }
+}
+
+pub fn strip_package_name(specifier: str, package_name: str) -> Option<str> {
+    if specifier == package_name {
+        return .Some("")
+    }
+    let prefix = package_name.clone()
+    prefix.push("/")
+    if specifier.starts_with(prefix) {
+        let rest: view str = specifier[prefix.len()..]
+        return .Some(rest.to_owned())
+    }
+    .None
+}

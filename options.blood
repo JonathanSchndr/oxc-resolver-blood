@@ -1,0 +1,33 @@
+namespace oxc
+
+pub struct Options {
+    pub extensions: Vec<str>
+    pub main_fields: Vec<str>
+    pub main_files: Vec<str>
+    pub modules: Vec<str>
+    pub condition_names: Vec<str>
+    pub tsconfig: str
+    pub symlinks: bool
+    pub fully_specified: bool
+}
+
+pub fn default_options() -> Options {
+    Options {
+        extensions: [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".json"]
+        main_fields: ["module", "main"]
+        main_files: ["index"]
+        modules: ["node_modules"]
+        condition_names: ["node", "import"]
+        tsconfig: ""
+        symlinks: true
+        fully_specified: false
+    }
+}
+
+pub fn Options.with_require(move o: Options) -> Options {
+    Options { condition_names: ["node", "require"], ..o }
+}
+
+pub fn Options.with_tsconfig(move o: Options, path: str) -> Options {
+    Options { tsconfig: path.clone(), ..o }
+}

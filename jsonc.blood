@@ -1,0 +1,153 @@
+namespace oxc
+
+/// Strip JSONC comments and trailing commas so `std.json` can parse tsconfig files.
+pub fn strip_jsonc(text: str) -> str {
+    let b: [u8] = text
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let i: u64 = 0
+    let in_str = false
+    let escape = false
+    while i < b.len() {
+        let c = b[i]
+        if in_str {
+            out.push_byte(c)
+            if escape {
+                escape = false
+            } else if c == '\\' {
+                escape = true
+            } else if c == '"' {
+                in_str = false
+            }
+            i += 1
+            continue
+        }
+        if c == '"' {
+            in_str = true
+            out.push_byte(c)
+            i += 1
+            continue
+        }
+        if c == '/' && i + 1 < b.len() {
+            let n = b[i + 1]
+            if n == '/' {
+                i += 2
+                while i < b.len() && b[i] != '\n' {
+                    i += 1
+                }
+                continue
+            }
+            if n == '*' {
+                i += 2
+                while i + 1 < b.len() && !(b[i] == '*' && b[i + 1] == '/') {
+                    i += 1
+                }
+                if i + 1 < b.len() {
+                    i += 2
+                } else {
+                    i = b.len()
+                }
+                continue
+            }
+        }
+        out.push_byte(c)
+        i += 1
+    }
+    strip_trailing_commas(out.to_str() ?? "")
+}
+
+priv fn strip_trailing_commas(text: str) -> str {
+    let b: [u8] = text
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let i: u64 = 0
+    let in_str = false
+    let escape = false
+    while i < b.len() {
+        let c = b[i]
+        if in_str {
+            out.push_byte(c)
+            if escape {
+                escape = false
+            } else if c == '\\' {
+                escape = true
+            } else if c == '"' {
+                in_str = false
+            }
+            i += 1
+            continue
+        }
+        if c == '"' {
+            in_str = true
+            out.push_byte(c)
+            i += 1
+            continue
+        }
+        if c == ',' {
+            let j = skip_ws(b, i + 1)
+            if j < b.len() && (b[j] == '}' || b[j] == ']') {
+                i += 1
+                continue
+            }
+        }
+        out.push_byte(c)
+        i += 1
+    }
+    out.to_str() ?? ""
+}
+
+priv fn skip_ws(b: [u8], start: u64) -> u64 {
+    let i = start
+    while i < b.len() {
+        let c = b[i]
+        if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+            i += 1
+        } else {
+            break
+        }
+    }
+    i
+}
+
+pub fn parse_jsonc(text: str) -> std.json.Value fails { std.json.Bad } {
+    std.json.Value.parse(strip_jsonc(text))?
+}
+
+pub fn json_field(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    if v.get_view(key) is .Some(found) {
+        return .Some(found.to_owned())
+    }
+    .None
+}
+
+pub fn json_keys(v: std.json.Value) -> Vec<str> {
+    match v {
+        .Object { keys, .. } => {
+            let out: Vec<str> = []
+            for i in 0..std.buf.len(keys) {
+                out.push(std.buf.get(keys, i).clone())
+            }
+            out
+        }
+        _ => []
+    }
+}
+
+pub fn json_values(v: std.json.Value) -> Vec<std.json.Value> {
+    match v {
+        .Object { values, .. } => {
+            let out: Vec<std.json.Value> = []
+            for i in 0..std.buf.len(values) {
+                out.push(std.buf.get(values, i).clone())
+            }
+            out
+        }
+        .List { items } => {
+            let out: Vec<std.json.Value> = []
+            for i in 0..std.buf.len(items) {
+                out.push(std.buf.get(items, i).clone())
+            }
+            out
+        }
+        _ => []
+    }
+}
+

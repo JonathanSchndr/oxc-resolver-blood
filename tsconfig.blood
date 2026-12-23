@@ -1,0 +1,158 @@
+namespace oxc
+
+pub fn load_tsconfig(mut cache: Cache, path: str) -> Option<TsConfig> needs { std.sys.Fs } {
+    if path.is_empty() {
+        return .None
+    }
+    if cache.tsconfigs.get_cloned(path) is .Some(hit) {
+        return hit
+    }
+    let loaded = load_tsconfig_uncached(mut cache, path, 0)
+    cache.tsconfigs.insert(path.clone(), loaded.clone())
+    loaded
+}
+
+priv fn load_tsconfig_uncached(mut cache: Cache, path: str, depth: u64) -> Option<TsConfig> needs { std.sys.Fs } {
+    if depth > 16 {
+        return .None
+    }
+    if !is_file(mut cache, path, true) {
+        return .None
+    }
+    let text = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => return .None
+        std.Malformed { .. } => return .None
+    }
+    let value = try {
+        parse_jsonc(text)?
+    } catch {
+        std.json.Bad { .. } => return .None
+    }
+    let dir = parent(path) ?? "/"
+    let real_dir = realpath(mut cache, dir)
+
+    let base_url = ""
+    let has_base_url = false
+    let paths: Vec<(str, Vec<str>)> = []
+
+    if json_field(value, "extends") is .Some(ext) {
+        if ext.as_str() is .Some(ext_s) {
+            let ext_path = resolve_extends_path(real_dir, ext_s)
+            if load_tsconfig_uncached(mut cache, ext_path, depth + 1) is .Some(parent_cfg) {
+                base_url = parent_cfg.base_url.clone()
+                has_base_url = parent_cfg.has_base_url
+                paths = parent_cfg.paths.clone()
+            }
+        }
+    }
+
+    if json_field(value, "compilerOptions") is .Some(opts) {
+        if json_field(opts, "baseUrl") is .Some(bu) {
+            if bu.as_str() is .Some(s) {
+                has_base_url = true
+                if s.starts_with("/") {
+                    base_url = normalize(s)
+                } else {
+                    base_url = join(real_dir, s)
+                }
+            }
+        }
+        if json_field(opts, "paths") is .Some(pmap) {
+            if pmap.is_object() {
+                paths = []
+                let keys = json_keys(pmap)
+                let vals = json_values(pmap)
+                let paths_base = if has_base_url { base_url.clone() } else { real_dir.clone() }
+                for i in 0..keys.len() {
+                    let mapped: Vec<str> = []
+                    if i < vals.len() {
+                        let items = json_values(vals[i])
+                        for item in items {
+                            if item.as_str() is .Some(s) {
+                                mapped.push(join(paths_base, s))
+                            }
+                        }
+                    }
+                    paths.push((keys[i].clone(), mapped))
+                }
+            }
+        }
+    }
+
+    .Some(TsConfig {
+        path: path.clone()
+        dir: real_dir
+        base_url
+        has_base_url
+        paths
+    })
+}
+
+priv fn resolve_extends_path(dir: str, spec: str) -> str {
+    let candidate = if spec.starts_with("/") { spec.clone() } else { join(dir, spec) }
+    if candidate.ends_with(".json") {
+        return candidate
+    }
+    let with_json = candidate.clone()
+    with_json.push(".json")
+    with_json
+}
+
+pub fn resolve_path_alias(cfg: TsConfig, specifier: str) -> Vec<str> {
+    if is_relative_spec(specifier) {
+        return []
+    }
+    for pair in cfg.paths {
+        if pair.0 == specifier {
+            return pair.1.clone()
+        }
+    }
+    let best_star: Option<u64> = .None
+    let best_prefix: u64 = 0
+    let best_suffix_len: u64 = 0
+    for i in 0..cfg.paths.len() {
+        let key = cfg.paths[i].0
+        if find_byte(key, '*') is .Some(star) {
+            if count_byte(key, '*') != 1 {
+                continue
+            }
+            let prefix: view str = key[0..star]
+            let suffix: view str = key[star + 1..]
+            if specifier.starts_with(prefix.to_owned()) && specifier.ends_with(suffix.to_owned()) {
+                if specifier.len() >= prefix.len() + suffix.len() {
+                    let prefix_len = prefix.len()
+                    if best_star is .None || prefix_len > best_prefix || (prefix_len == best_prefix && suffix.len() > best_suffix_len) {
+                        best_star = .Some(i)
+                        best_prefix = prefix_len
+                        best_suffix_len = suffix.len()
+                    }
+                }
+            }
+        }
+    }
+    if best_star is .Some(i) {
+        let key = cfg.paths[i].0
+        let star = find_byte(key, '*') ?? 0
+        let prefix_len = star
+        let suffix_len = key.len() - star - 1
+        let matched: view str = specifier[prefix_len..specifier.len() - suffix_len]
+        let out: Vec<str> = []
+        for mapped in cfg.paths[i].1 {
+            out.push(replace_star(mapped, matched.to_owned()))
+        }
+        return out
+    }
+    []
+}
+
+pub fn resolve_base_url(cfg: TsConfig, specifier: str) -> Option<str> {
+    if !cfg.has_base_url {
+        return .None
+    }
+    if is_relative_spec(specifier) {
+        return .None
+    }
+    .Some(join(cfg.base_url, specifier))
+}

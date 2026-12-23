@@ -1,0 +1,225 @@
+namespace oxc
+
+pub struct Ctx {
+    pub fully_specified: bool
+    pub depth: u64
+}
+
+pub fn Ctx.new(fully_specified: bool) -> Ctx {
+    Ctx { fully_specified, depth: 0 }
+}
+
+/// PACKAGE_EXPORTS_RESOLVE
+pub fn package_exports_resolve(
+    mut cache: Cache,
+    options: Options,
+    mut ctx: Ctx,
+    package_dir: str,
+    subpath: str,
+    exports: std.json.Value,
+) -> Option<str> needs { std.sys.Fs } fails { Error } {
+    let keys = exports_keys(exports)
+    if keys is .Mixed {
+        fail .InvalidPackageConfig { path: std.path.join(package_dir, "package.json") }
+    }
+    if subpath == "." {
+        let main_export: Option<std.json.Value> = .None
+        if exports.is_str() || exports.is_array() {
+            main_export = .Some(exports.clone())
+        } else if exports.is_object() && keys is .Conditions {
+            main_export = .Some(exports.clone())
+        } else if exports.is_object() {
+            main_export = json_field(exports, ".")
+        }
+        if main_export is .Some(target) {
+            if package_target_resolve(mut cache, options, mut ctx, package_dir, ".", target, .None, false)? is .Some(path) {
+                return .Some(path.clone())
+            }
+        }
+    }
+    if keys is .Subpaths && exports.is_object() {
+        if package_imports_exports_resolve(mut cache, options, mut ctx, package_dir, subpath, exports, false)? is .Some(path) {
+            return .Some(path.clone())
+        }
+    }
+    fail .PackagePathNotExported { subpath: subpath.clone(), path: std.path.join(package_dir, "package.json") }
+}
+
+pub fn package_imports_resolve(
+    mut cache: Cache,
+    options: Options,
+    mut ctx: Ctx,
+    pkg: PackageJson,
+    specifier: str,
+) -> Option<str> needs { std.sys.Fs } fails { Error } {
+    let .Some(imports) = pkg_imports(pkg) else { return .None }
+    if !imports.is_object() {
+        return .None
+    }
+    if specifier == "#" {
+        fail .InvalidModuleSpecifier { specifier: specifier.clone() }
+    }
+    if package_imports_exports_resolve(mut cache, options, mut ctx, pkg.dir, specifier, imports, true)? is .Some(path) {
+        return .Some(path.clone())
+    }
+    fail .PackageImportNotDefined { specifier: specifier.clone(), path: pkg.path.clone() }
+}
+
+priv fn package_imports_exports_resolve(
+    mut cache: Cache,
+    options: Options,
+    mut ctx: Ctx,
+    package_dir: str,
+    match_key: str,
+    match_obj: std.json.Value,
+    is_imports: bool,
+) -> Option<str> needs { std.sys.Fs } fails { Error } {
+    let .Some(found) = imports_exports_match(match_key, match_obj) else { return .None }
+    package_target_resolve(mut cache, options, mut ctx, package_dir, found.0, found.1, found.2, is_imports)?
+}
+
+priv fn imports_exports_match(match_key: str, match_obj: std.json.Value) -> Option<(str, std.json.Value, Option<str>)> {
+    if match_key.ends_with("/") {
+        return .None
+    }
+    if !match_key.contains("*") {
+        if json_field(match_obj, match_key) is .Some(target) {
+            return .Some((match_key.clone(), target, .None))
+        }
+    }
+    let keys = json_keys(match_obj)
+    let values = json_values(match_obj)
+    let best_key = ""
+    let best_target: Option<std.json.Value> = .None
+    let best_match = ""
+    for i in 0..keys.len() {
+        let expansion_key = keys[i]
+        if !(expansion_key.starts_with("./") || expansion_key.starts_with("#")) {
+            continue
+        }
+        if find_byte(expansion_key, '*') is .Some(star) {
+            let pattern_base: view str = expansion_key[0..star]
+            let pattern_trailer: view str = expansion_key[star + 1..]
+            if count_byte(expansion_key, '*') == 1
+                && match_key.starts_with(pattern_base.to_owned())
+                && (pattern_trailer.is_empty()
+                    || (match_key.len() >= expansion_key.len() && match_key.ends_with(pattern_trailer.to_owned())))
+                && pattern_key_compare(best_key, expansion_key) > 0
+            {
+                best_target = .Some(values[i].clone())
+                let start = pattern_base.len()
+                let end = match_key.len() - pattern_trailer.len()
+                let matched: view str = match_key[start..end]
+                best_match = matched.to_owned()
+                best_key = expansion_key.clone()
+            }
+        } else if expansion_key.ends_with("/")
+            && match_key.starts_with(expansion_key)
+            && pattern_key_compare(best_key, expansion_key) > 0
+        {
+            best_target = .Some(values[i].clone())
+            let matched: view str = match_key[expansion_key.len()..]
+            best_match = matched.to_owned()
+            best_key = expansion_key.clone()
+        }
+    }
+    if best_target is .Some(target) {
+        return .Some((best_key, target, .Some(best_match)))
+    }
+    .None
+}
+
+priv fn package_target_resolve(
+    mut cache: Cache,
+    options: Options,
+    mut ctx: Ctx,
+    package_dir: str,
+    target_key: str,
+    target: std.json.Value,
+    pattern_match: Option<str>,
+    is_imports: bool,
+) -> Option<str> needs { std.sys.Fs } fails { Error } {
+    if target.as_str() is .Some(raw) {
+        let target_s = strip_query_fragment(raw)
+        if !target_s.starts_with("./") {
+            if !is_imports || target_s.starts_with("../") || target_s.starts_with("/") {
+                fail .InvalidPackageTarget {
+                    target: target_s
+                    key: target_key.clone()
+                    path: std.path.join(package_dir, "package.json")
+                }
+            }
+            let resolved_target = apply_pattern(target_key, target_s, pattern_match, package_dir)?
+            return package_resolve(mut cache, options, mut ctx, package_dir, resolved_target)?
+        }
+        let resolved_target = apply_pattern(target_key, target_s, pattern_match, package_dir)?
+        if invalid_exports_target(resolved_target) {
+            fail .InvalidPackageTarget {
+                target: resolved_target
+                key: target_key.clone()
+                path: std.path.join(package_dir, "package.json")
+            }
+        }
+        return .Some(join(package_dir, resolved_target))
+    }
+    if target.is_object() {
+        let keys = json_keys(target)
+        let values = json_values(target)
+        for i in 0..keys.len() {
+            let key = keys[i]
+            if key == "default" || options.condition_names.contains(key) {
+                if package_target_resolve(mut cache, options, mut ctx, package_dir, target_key.clone(), values[i].clone(), pattern_match.clone(), is_imports)? is .Some(path) {
+                    return .Some(path.clone())
+                }
+            }
+        }
+        return .None
+    }
+    if target.is_array() {
+        let items = json_values(target)
+        if items.is_empty() {
+            let sub = if pattern_match is .Some(m) { m.clone() } else { "." }
+            fail .PackagePathNotExported {
+                subpath: sub
+                path: std.path.join(package_dir, "package.json")
+            }
+        }
+        for i in 0..items.len() {
+            let resolved = try {
+                package_target_resolve(mut cache, options, mut ctx, package_dir, target_key.clone(), items[i].clone(), pattern_match.clone(), is_imports)?
+            } catch {
+                Error.NotFound { .. } => .None
+                e => {
+                    if i + 1 == items.len() {
+                        fail e.clone()
+                    }
+                    .None
+                }
+            }
+            if resolved is .Some(path) {
+                return .Some(path.clone())
+            }
+        }
+        return .None
+    }
+    if target.is_null() {
+        fail .PackagePathNotExported {
+            subpath: target_key.clone()
+            path: std.path.join(package_dir, "package.json")
+        }
+    }
+    .None
+}
+
+priv fn apply_pattern(target_key: str, target: str, pattern_match: Option<str>, package_dir: str) -> str fails { Error } {
+    let .Some(matched) = pattern_match else { return target.clone() }
+    if !target_key.contains("*") && !target.contains("*") {
+        if target_key.ends_with("/") && target.ends_with("/") {
+            let out = target.clone()
+            out.push(matched)
+            return out
+        }
+        fail .InvalidPackageConfig { path: std.path.join(package_dir, "package.json") }
+    }
+    replace_star(target, matched)
+}
