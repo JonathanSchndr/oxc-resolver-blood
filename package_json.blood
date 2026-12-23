@@ -1,0 +1,97 @@
+namespace oxc
+
+pub fn pkg_field(pkg: PackageJson, key: str) -> Option<std.json.Value> {
+    json_field(pkg.value, key)
+}
+
+pub fn pkg_name(pkg: PackageJson) -> Option<str> {
+    if pkg.has_name {
+        return .Some(pkg.name.clone())
+    }
+    .None
+}
+
+pub fn pkg_main_fields(pkg: PackageJson, fields: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for field in fields {
+        if field == "module" {
+            if !pkg.main_module.is_empty() {
+                out.push(pkg.main_module.clone())
+            }
+        } else if field == "main" {
+            if !pkg.main_main.is_empty() {
+                out.push(pkg.main_main.clone())
+            }
+        } else if pkg_field(pkg, field) is .Some(v) {
+            if v.as_str() is .Some(s) {
+                if !s.is_empty() {
+                    out.push(s)
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn pkg_exports(pkg: PackageJson) -> Option<std.json.Value> {
+    if !pkg.has_exports {
+        return .None
+    }
+    pkg_field(pkg, "exports")
+}
+
+pub fn pkg_imports(pkg: PackageJson) -> Option<std.json.Value> {
+    if !pkg.has_imports {
+        return .None
+    }
+    pkg_field(pkg, "imports")
+}
+
+@derive(Copy, Eq)
+pub enum ExportsKeys {
+    Conditions
+    Subpaths
+    Mixed
+}
+
+pub fn exports_keys(v: std.json.Value) -> ExportsKeys {
+    if !v.is_object() {
+        return .Conditions
+    }
+    match v {
+        .Object { keys, .. } => {
+            let n = std.buf.len(keys)
+            if n == 0 {
+                return .Conditions
+            }
+            let first = std.buf.get(keys, 0)
+            let first_sub = first.starts_with(".") || first.starts_with("#")
+            for i in 1..n {
+                let key = std.buf.get(keys, i)
+                let sub = key.starts_with(".") || key.starts_with("#")
+                if sub != first_sub {
+                    return .Mixed
+                }
+            }
+            if first_sub {
+                .Subpaths
+            } else {
+                .Conditions
+            }
+        }
+        _ => .Conditions
+    }
+}
+
+pub fn strip_package_name(specifier: str, package_name: str) -> Option<str> {
+    if specifier == package_name {
+        return .Some("")
+    }
+    let prefix = package_name.clone()
+    prefix.push("/")
+    if specifier.starts_with(prefix) {
+        let rest: view str = specifier[prefix.len()..]
+        return .Some(rest.to_owned())
+    }
+    .None
+}

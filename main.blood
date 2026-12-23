@@ -1,0 +1,259 @@
+namespace oxc
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() == 0 {
+        usage()
+        return 2
+    }
+    let cmd = args[0].clone()
+    if cmd == "resolve" {
+        return cmd_resolve(args)
+    }
+    if cmd == "batch" {
+        return cmd_batch(args, false)
+    }
+    if cmd == "bench" {
+        return cmd_bench(args)
+    }
+    if cmd == "--help" || cmd == "-h" {
+        usage()
+        return 0
+    }
+    usage()
+    2
+}
+
+priv fn usage() needs { std.sys.Stdio } {
+    let _ = try {
+        std.sys.Stdio.write_out("oxc-resolver-blood resolve --dir DIR [--tsconfig FILE] [--require] SPEC\n")?
+        std.sys.Stdio.write_out("oxc-resolver-blood batch --dir DIR --queries FILE [--tsconfig FILE] [--require]\n")?
+        std.sys.Stdio.write_out("oxc-resolver-blood bench --dir DIR --queries FILE [--tsconfig FILE] [--iters N] [--warm]\n")?
+    } catch {
+        std.sys.IoError { .. } => ()
+    }
+}
+
+priv fn cmd_resolve(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let parsed = parse_flags(args)
+    if parsed.dir.is_empty() || parsed.specifier.is_empty() {
+        usage()
+        return 2
+    }
+    let dir = abs_dir(parsed.dir)
+    let options = make_options(parsed)
+    let cache = Cache.new()
+    let result = try {
+        resolve(mut cache, options, dir, parsed.specifier)?
+    } catch {
+        e => {
+            let _ = try { std.sys.Stdio.write_out("ERR\t${Error.message(e)}\n")? } catch { std.sys.IoError { .. } => () }
+            return 1
+        }
+    }
+    let _ = try { std.sys.Stdio.write_out("$result\n")? } catch { std.sys.IoError { .. } => () }
+    0
+}
+
+priv fn cmd_batch(args: Vec<str>, quiet: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let parsed = parse_flags(args)
+    if parsed.dir.is_empty() || parsed.queries.is_empty() {
+        usage()
+        return 2
+    }
+    let root = abs_dir(parsed.dir)
+    let options = make_options(parsed)
+    let text = try {
+        std.sys.Fs.read_text(parsed.queries)?
+    } catch {
+        std.sys.IoError { .. } => return 2
+        std.Malformed { .. } => return 2
+    }
+    let cache = Cache.new()
+    let lines = text.lines()
+    for line in lines {
+        if line.is_empty() || line.starts_with("#") {
+            continue
+        }
+        let q = split_query(line)
+        let from = if q.0.is_empty() { root.clone() } else { join(root, q.0) }
+        let spec = q.1
+        let row = format_result(mut cache, options, from, spec)
+        if !quiet {
+            let _ = try { std.sys.Stdio.write_out("$row\n")? } catch { std.sys.IoError { .. } => () }
+        }
+    }
+    0
+}
+
+priv fn cmd_bench(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let parsed = parse_flags(args)
+    if parsed.dir.is_empty() || parsed.queries.is_empty() {
+        usage()
+        return 2
+    }
+    let root = abs_dir(parsed.dir)
+    let options = make_options(parsed)
+    let text = try {
+        std.sys.Fs.read_text(parsed.queries)?
+    } catch {
+        std.sys.IoError { .. } => return 2
+        std.Malformed { .. } => return 2
+    }
+    let queries = collect_queries(text)
+    let froms = precompute_froms(root, queries)
+    let iters = if parsed.iters == 0 { 1 } else { parsed.iters }
+    let cache = Cache.new()
+    if parsed.warm {
+        // Prime the cache with one untimed pass.
+        for i in 0..queries.len() {
+            let _ = try { resolve(mut cache, options, froms[i], queries[i].1)? } catch { _ => "" }
+        }
+    } else {
+        cache.clear()
+    }
+    let start = std.perf.now_ns()
+    let resolved: u64 = 0
+    for _ in 0..iters {
+        if !parsed.warm {
+            cache.clear()
+        }
+        for i in 0..queries.len() {
+            let _ = try { resolve(mut cache, options, froms[i], queries[i].1)? } catch { _ => "" }
+            resolved += 1
+        }
+    }
+    let elapsed = std.perf.now_ns() - start
+    let _ = try {
+        std.sys.Stdio.write_out("queries=${queries.len()} iters=$iters resolved=$resolved elapsed_ns=$elapsed warm=${parsed.warm}\n")?
+    } catch {
+        std.sys.IoError { .. } => ()
+    }
+    0
+}
+
+priv fn format_result(mut cache: Cache, options: Options, dir: str, spec: str) -> str needs { std.sys.Fs } {
+    let result = try {
+        resolve(mut cache, options, dir, spec)?
+    } catch {
+        e => {
+            let msg = Error.message(e)
+            let row = spec.clone()
+            row.push("\tERR\t")
+            row.push(msg)
+            return row
+        }
+    }
+    let row = spec.clone()
+    row.push("\tOK\t")
+    row.push(result)
+    row
+}
+
+struct Flags {
+    dir: str
+    tsconfig: str
+    queries: str
+    specifier: str
+    require: bool
+    warm: bool
+    iters: u64
+}
+
+priv fn parse_flags(args: Vec<str>) -> Flags {
+    let f = Flags { dir: "", tsconfig: "", queries: "", specifier: "", require: false, warm: false, iters: 0 }
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "--dir" && i + 1 < args.len() {
+            f.dir = args[i + 1].clone()
+            i += 2
+            continue
+        }
+        if a == "--tsconfig" && i + 1 < args.len() {
+            f.tsconfig = args[i + 1].clone()
+            i += 2
+            continue
+        }
+        if a == "--queries" && i + 1 < args.len() {
+            f.queries = args[i + 1].clone()
+            i += 2
+            continue
+        }
+        if a == "--iters" && i + 1 < args.len() {
+            f.iters = std.num.parse_u64(args[i + 1].clone()) ?? 0
+            i += 2
+            continue
+        }
+        if a == "--require" {
+            f.require = true
+            i += 1
+            continue
+        }
+        if a == "--warm" {
+            f.warm = true
+            i += 1
+            continue
+        }
+        if !a.starts_with("-") && f.specifier.is_empty() {
+            f.specifier = a.clone()
+        }
+        i += 1
+    }
+    f
+}
+
+priv fn make_options(f: Flags) -> Options needs { std.sys.Fs } {
+    let o = default_options()
+    if f.require {
+        o = move o.with_require()
+    }
+    if !f.tsconfig.is_empty() {
+        let ts = if is_abs(f.tsconfig) { f.tsconfig.clone() } else { abs_dir(f.tsconfig) }
+        o = move o.with_tsconfig(ts)
+    }
+    o
+}
+
+priv fn abs_dir(p: str) -> str needs { std.sys.Fs } {
+    if is_abs(p) {
+        return normalize(p)
+    }
+    try {
+        std.sys.Fs.resolve(p)?
+    } catch {
+        std.sys.IoError { .. } => normalize(p)
+    }
+}
+
+priv fn split_query(line: str) -> (str, str) {
+    if find_byte(line, '\t') is .Some(i) {
+        let a: view str = line[0..i]
+        let b: view str = line[i + 1..]
+        return (a.to_owned(), b.to_owned())
+    }
+    ("", line.clone())
+}
+
+priv fn precompute_froms(root: str, queries: Vec<(str, str)>) -> Vec<str> {
+    let out: Vec<str> = []
+    for q in queries {
+        if q.0.is_empty() {
+            out.push(root.clone())
+        } else {
+            out.push(join(root, q.0))
+        }
+    }
+    out
+}
+
+priv fn collect_queries(text: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for line in text.lines() {
+        if line.is_empty() || line.starts_with("#") {
+            continue
+        }
+        out.push(split_query(line))
+    }
+    out
+}

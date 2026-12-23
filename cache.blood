@@ -1,0 +1,313 @@
+namespace oxc
+
+@derive(Copy, Eq)
+pub enum Kind {
+    Missing
+    File
+    Dir
+    Other
+}
+
+pub struct PackageJson {
+    pub path: str
+    pub dir: str
+    pub value: std.json.Value
+    pub name: str
+    pub has_name: bool
+    pub main_module: str
+    pub main_main: str
+    pub has_exports: bool
+    pub has_imports: bool
+}
+
+pub struct TsConfig {
+    pub path: str
+    pub dir: str
+    pub base_url: str
+    pub has_base_url: bool
+    pub paths: Vec<(str, Vec<str>)>
+}
+
+pub struct Cache {
+    pub kinds_link: Map<str, Kind>
+    pub kinds_followed: Map<str, Kind>
+    pub realpaths: Map<str, str>
+    pub packages: Map<str, Option<PackageJson>>
+    pub found_packages: Map<str, Option<str>>
+    pub module_dirs: Map<str, Option<str>>
+    pub tsconfigs: Map<str, Option<TsConfig>>
+    pub active_tsconfig_path: str
+    pub active_tsconfig: Option<TsConfig>
+    pub active_tsconfig_ready: bool
+}
+
+pub fn Cache.new() -> Cache {
+    Cache {
+        kinds_link: Map.new()
+        kinds_followed: Map.new()
+        realpaths: Map.new()
+        packages: Map.new()
+        found_packages: Map.new()
+        module_dirs: Map.new()
+        tsconfigs: Map.new()
+        active_tsconfig_path: ""
+        active_tsconfig: .None
+        active_tsconfig_ready: false
+    }
+}
+
+pub fn Cache.clear(mut c: Cache) {
+    c.kinds_link = Map.new()
+    c.kinds_followed = Map.new()
+    c.realpaths = Map.new()
+    c.packages = Map.new()
+    c.found_packages = Map.new()
+    c.module_dirs = Map.new()
+    c.tsconfigs = Map.new()
+    c.active_tsconfig_path = ""
+    c.active_tsconfig = .None
+    c.active_tsconfig_ready = false
+}
+
+pub fn kind_of(mut cache: Cache, path: str, follow: bool) -> Kind needs { std.sys.Fs } {
+    if follow {
+        if cache.kinds_followed.get_cloned_str(path) is .Some(k) {
+            return k
+        }
+    } else if cache.kinds_link.get_cloned_str(path) is .Some(k) {
+        return k
+    }
+    let link = link_kind(mut cache, path)
+    if !follow {
+        return link
+    }
+    let followed = if link is .Other {
+        follow_kind(path)
+    } else {
+        link
+    }
+    cache.kinds_followed.insert(path.clone(), followed)
+    followed
+}
+
+priv fn link_kind(mut cache: Cache, path: str) -> Kind needs { std.sys.Fs } {
+    if cache.kinds_link.get_cloned_str(path) is .Some(k) {
+        return k
+    }
+    let st = try {
+        std.sys.Fs.stat(path)?
+    } catch {
+        std.sys.IoError { .. } => {
+            cache.kinds_link.insert(path.clone(), .Missing)
+            return .Missing
+        }
+    }
+    let k = if st.kind is .File {
+        Kind.File
+    } else if st.kind is .Dir {
+        Kind.Dir
+    } else {
+        Kind.Other
+    }
+    cache.kinds_link.insert(path.clone(), k)
+    k
+}
+
+priv fn follow_kind(path: str) -> Kind needs { std.sys.Fs } {
+    let real = try {
+        std.sys.Fs.resolve(path)?
+    } catch {
+        std.sys.IoError { .. } => return .Missing
+    }
+    let st = try {
+        std.sys.Fs.stat(real)?
+    } catch {
+        std.sys.IoError { .. } => return .Missing
+    }
+    if st.kind is .File {
+        return .File
+    }
+    if st.kind is .Dir {
+        return .Dir
+    }
+    if st.kind is .Symlink {
+        return follow_kind(real)
+    }
+    .Other
+}
+
+pub fn is_file(mut cache: Cache, path: str, follow: bool) -> bool needs { std.sys.Fs } {
+    kind_of(mut cache, path, follow) is .File
+}
+
+pub fn is_dir(mut cache: Cache, path: str, follow: bool) -> bool needs { std.sys.Fs } {
+    kind_of(mut cache, path, follow) is .Dir
+}
+
+pub fn realpath(mut cache: Cache, path: str) -> str needs { std.sys.Fs } {
+    if cache.realpaths.get_cloned_str(path) is .Some(p) {
+        return p
+    }
+    let resolved = canonicalize(mut cache, path)
+    cache.realpaths.insert(path.clone(), resolved.clone())
+    resolved
+}
+
+priv fn canonicalize(mut cache: Cache, path: str) -> str needs { std.sys.Fs } {
+    let norm = normalize(path)
+    if cache.realpaths.get_cloned_str(norm) is .Some(p) {
+        return p
+    }
+    let walked = walk_realpath(mut cache, norm, 0)
+    cache.realpaths.insert(norm.clone(), walked.clone())
+    walked
+}
+
+priv fn walk_realpath(mut cache: Cache, path: str, depth: u64) -> str needs { std.sys.Fs } {
+    if depth > 40 {
+        return path.clone()
+    }
+    if path == "/" {
+        return "/"
+    }
+    let .Some(par) = parent(path) else { return path.clone() }
+    let name = file_name(path)
+    let parent_real = if par == path { par.clone() } else { realpath(mut cache, par) }
+    let candidate = join_fast(parent_real, name)
+    let link = link_kind(mut cache, candidate)
+    if link is .Other {
+        let target = try {
+            std.sys.Fs.read_link(candidate)?
+        } catch {
+            std.sys.IoError { .. } => return candidate
+        }
+        let next = if is_abs(target) { target } else { join(parent_real, target) }
+        return walk_realpath(mut cache, next, depth + 1)
+    }
+    candidate
+}
+
+pub fn read_package_json(mut cache: Cache, dir: str) -> Option<PackageJson> needs { std.sys.Fs } {
+    if cache.packages.get_cloned_str(dir) is .Some(hit) {
+        return hit
+    }
+    let path = join_fast(dir, "package.json")
+    if !is_file(mut cache, path, true) {
+        cache.packages.insert(dir.clone(), .None)
+        return .None
+    }
+    let text = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => {
+            cache.packages.insert(dir.clone(), .None)
+            return .None
+        }
+        std.Malformed { .. } => {
+            cache.packages.insert(dir.clone(), .None)
+            return .None
+        }
+    }
+    let value = try {
+        parse_package_json(text)?
+    } catch {
+        std.json.Bad { .. } => {
+            cache.packages.insert(dir.clone(), .None)
+            return .None
+        }
+    }
+    let pkg = package_from_value(move path, dir.clone(), move value)
+    cache.packages.insert(dir.clone(), .Some(pkg.clone()))
+    .Some(pkg)
+}
+
+priv fn package_from_value(move path: str, move dir: str, move value: std.json.Value) -> PackageJson {
+    let name = ""
+    let has_name = false
+    if json_field(value, "name") is .Some(v) {
+        if v.as_str() is .Some(s) {
+            name = s
+            has_name = true
+        }
+    }
+    let main_module = ""
+    if json_field(value, "module") is .Some(v) {
+        if v.as_str() is .Some(s) {
+            main_module = s
+        }
+    }
+    let main_main = ""
+    if json_field(value, "main") is .Some(v) {
+        if v.as_str() is .Some(s) {
+            main_main = s
+        }
+    }
+    PackageJson {
+        path
+        dir
+        value
+        name
+        has_name
+        main_module
+        main_main
+        has_exports: json_field_exists(value, "exports")
+        has_imports: json_field_exists(value, "imports")
+    }
+}
+
+pub fn find_package_json(mut cache: Cache, start: str) -> Option<PackageJson> needs { std.sys.Fs } {
+    if cache.found_packages.get_cloned_str(start) is .Some(hit) {
+        if hit is .Some(pkg_dir) {
+            return read_package_json(mut cache, pkg_dir)
+        }
+        return .None
+    }
+    let dir = start.clone()
+    loop {
+        if file_name(dir) == "node_modules" {
+            cache.found_packages.insert(start.clone(), .None)
+            return .None
+        }
+        if read_package_json(mut cache, dir) is .Some(pkg) {
+            cache.found_packages.insert(start.clone(), .Some(dir.clone()))
+            return .Some(pkg)
+        }
+        let .Some(p) = parent(dir) else {
+            cache.found_packages.insert(start.clone(), .None)
+            return .None
+        }
+        if p == dir {
+            cache.found_packages.insert(start.clone(), .None)
+            return .None
+        }
+        dir = p
+    }
+}
+
+pub fn cached_module_directory(mut cache: Cache, dir: str, module_name: str, follow: bool) -> Option<str> needs { std.sys.Fs } {
+    let key = module_key(dir, module_name)
+    if cache.module_dirs.get_cloned_str(key) is .Some(hit) {
+        return hit
+    }
+    let found = lookup_module_directory(mut cache, dir, module_name, follow)
+    cache.module_dirs.insert(key, found.clone())
+    found
+}
+
+priv fn lookup_module_directory(mut cache: Cache, dir: str, module_name: str, follow: bool) -> Option<str> needs { std.sys.Fs } {
+    if file_name(dir) == module_name {
+        return .Some(dir.clone())
+    }
+    let candidate = join_fast(dir, module_name)
+    if is_dir(mut cache, candidate, follow) {
+        return .Some(candidate)
+    }
+    .None
+}
+
+priv fn module_key(dir: str, module_name: str) -> str {
+    let key = dir.clone()
+    key.push("\n")
+    key.push(module_name)
+    key
+}

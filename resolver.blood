@@ -1,0 +1,379 @@
+namespace oxc
+
+pub fn resolve(mut cache: Cache, options: Options, directory: str, specifier: str) -> str needs { std.sys.Fs } fails { Error } {
+    if specifier.is_empty() {
+        fail .EmptySpecifier
+    }
+    let ctx = Ctx.new(options.fully_specified)
+    let dir = if is_abs(directory) { normalize(directory) } else { directory.clone() }
+    let path = require(mut cache, options, mut ctx, dir, specifier)?
+    if options.symlinks {
+        return realpath(mut cache, path)
+    }
+    path
+}
+
+priv fn require(
+    mut cache: Cache,
+    options: Options,
+    mut ctx: Ctx,
+    directory: str,
+    specifier: str,
+) -> str needs { std.sys.Fs } fails { Error } {
+    ctx.depth += 1
+    if ctx.depth > 32 {
+        fail .NotFound { specifier: specifier.clone() }
+    }
+    if has_query_or_fragment(specifier) {
+        let parsed = strip_query_fragment(specifier)
+        return require_without_parse(mut cache, options, mut ctx, directory, parsed)?
+    }
+    require_without_parse(mut cache, options, mut ctx, directory, specifier)?
+}
+
+priv fn require_without_parse(
+    mut cache: Cache,
+    options: Options,
+    mut ctx: Ctx,
+    directory: str,
+    specifier: str,
+) -> str needs { std.sys.Fs } fails { Error } {
+    if !options.tsconfig.is_empty() {
+        ensure_tsconfig(mut cache, options.tsconfig)
+        if has_active_tsconfig(cache) && !inside_node_modules(directory) {
+            let mapped = cached_path_alias(cache, specifier)
+            for candidate in mapped {
+                if load_as_file_or_directory(mut cache, options, mut ctx, candidate, ".")? is .Some(path) {
+                    return path.clone()
+                }
+            }
+            if !is_relative_spec(specifier) {
+                if cached_base_url(cache, specifier) is .Some(base) {
+                    if load_as_file_or_directory(mut cache, options, mut ctx, base, ".")? is .Some(path) {
+                        return path.clone()
+                    }
+                }
+            }
+        }
+    }
+
+    if specifier.starts_with("/") {
+        let path = normalize(specifier)
+        if load_as_file_or_directory(mut cache, options, mut ctx, path, specifier)? is .Some(found) {
+            return found.clone()
+        }
+        fail .NotFound { specifier: specifier.clone() }
+    }
+
+    if is_relative_spec(specifier) {
+        let path = join(directory, specifier)
+        let spec_for_dir = if specifier == "." { "./" } else { specifier.clone() }
+        if load_as_file_or_directory(mut cache, options, mut ctx, path, spec_for_dir)? is .Some(found) {
+            return found.clone()
+        }
+        fail .NotFound { specifier: specifier.clone() }
+    }
+
+    if is_hash_spec(specifier) {
+        if load_package_imports(mut cache, options, mut ctx, directory, specifier)? is .Some(found) {
+            return found.clone()
+        }
+        fail .NotFound { specifier: specifier.clone() }
+    }
+
+    load_bare_package(mut cache, options, mut ctx, directory, specifier)?
+}
+
+priv fn load_bare_package(
+    mut cache: Cache,
+    options: Options,
+    mut ctx: Ctx,
+    directory: str,
+    specifier: str,
+) -> str needs { std.sys.Fs } fails { Error } {
+    let parsed = parse_package_specifier(specifier)
+    let package_name = parsed.0
+    let subpath = parsed.1
+    if subpath.is_empty() {
+        ctx.fully_specified = false
+    }
+    if load_package_self(mut cache, options, mut ctx, directory, specifier)? is .Some(found) {
+        return found.clone()
+    }
+    if load_node_modules(mut cache, options, mut ctx, directory, specifier, package_name, subpath)? is .Some(found) {
+        return found.clone()
+    }
+    fail .NotFound { specifier: specifier.clone() }
+}
+
+priv fn load_package_imports(
+    mut cache: Cache,
+    options: Options,
+    mut ctx: Ctx,
+    directory: str,
+    specifier: str,
+) -> Option<str> needs { std.sys.Fs } fails { Error } {
+    let .Some(pkg) = find_package_json(mut cache, directory) else { return .None }
+    let .Some(matched) = package_imports_resolve(mut cache, options, mut ctx, pkg, specifier)? else {
+        return .None
+    }
+    resolve_esm_match(mut cache, options, mut ctx, specifier, matched)?
+}
+
+priv fn load_package_self(
+    mut cache: Cache,
+    options: Options,
+    mut ctx: Ctx,
+    directory: str,
+    specifier: str,
+) -> Option<str> needs { std.sys.Fs } fails { Error } {
+    let .Some(pkg) = find_package_json(mut cache, directory) else { return .None }
+    let .Some(name) = pkg_name(pkg) else { return .None }
+    let .Some(sub) = strip_package_name(specifier, name) else { return .None }
+    let .Some(exports) = pkg_exports(pkg) else { return .None }
+    let dot = dot_subpath(sub)
+    let matched = package_exports_resolve(mut cache, options, mut ctx, pkg.dir, dot, exports)?
+    if matched is .Some(path) {
+        return resolve_esm_match(mut cache, options, mut ctx, specifier, path)?
+    }
+    .None
+}
+
+priv fn load_node_modules(
+    mut cache: Cache,
+    options: Options,
+    mut ctx: Ctx,
+    directory: str,
+    specifier: str,
+    package_name: str,
+    subpath: str,
+) -> Option<str> needs { std.sys.Fs } fails { Error } {
+    for module_name in options.modules {
+        let dir = directory.clone()
+        loop {
+            if is_dir(mut cache, dir, options.symlinks) {
+                if cached_module_directory(mut cache, dir, module_name, options.symlinks) is .Some(module_dir) {
+                    if !package_name.is_empty() {
+                        let pkg_dir = join(module_dir, package_name)
+                        if is_dir(mut cache, pkg_dir, options.symlinks) {
+                            if load_package_exports(mut cache, options, mut ctx, specifier, subpath, pkg_dir)? is .Some(found) {
+                                return .Some(found.clone())
+                            }
+                        } else {
+                            if !subpath.is_empty() {
+                                // continue walking
+                            } else if package_name.starts_with("@") {
+                                if parent(pkg_dir) is .Some(scope_dir) {
+                                    if !is_dir(mut cache, scope_dir, options.symlinks) {
+                                        let .Some(up) = parent(dir) else { break }
+                                        if up == dir { break }
+                                        dir = up
+                                        continue
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let target = join(module_dir, specifier)
+                    if specifier != package_name && !specifier.ends_with("/") {
+                        if load_as_file(mut cache, options, mut ctx, target)? is .Some(found) {
+                            return .Some(found.clone())
+                        }
+                    }
+                    if is_dir(mut cache, target, options.symlinks) {
+                        if load_as_directory(mut cache, options, mut ctx, target)? is .Some(found) {
+                            return .Some(found.clone())
+                        }
+                    } else if load_as_file(mut cache, options, mut ctx, target)? is .Some(found) {
+                        return .Some(found.clone())
+                    }
+                }
+            }
+            let .Some(up) = parent(dir) else { break }
+            if up == dir {
+                break
+            }
+            dir = up
+        }
+    }
+    .None
+}
+
+priv fn load_package_exports(
+    mut cache: Cache,
+    options: Options,
+    mut ctx: Ctx,
+    specifier: str,
+    subpath: str,
+    package_dir: str,
+) -> Option<str> needs { std.sys.Fs } fails { Error } {
+    let .Some(pkg) = read_package_json(mut cache, package_dir) else { return .None }
+    let .Some(exports) = pkg_exports(pkg) else {
+        return .None
+    }
+    let dot = dot_subpath(subpath)
+    let matched = package_exports_resolve(mut cache, options, mut ctx, package_dir, dot, exports)?
+    if matched is .Some(path) {
+        return resolve_esm_match(mut cache, options, mut ctx, specifier, path)?
+    }
+    .None
+}
+
+priv fn resolve_esm_match(
+    mut cache: Cache,
+    options: Options,
+    mut ctx: Ctx,
+    specifier: str,
+    path: str,
+) -> Option<str> needs { std.sys.Fs } fails { Error } {
+    if load_as_file_or_directory(mut cache, options, mut ctx, path, "")? is .Some(found) {
+        return .Some(found.clone())
+    }
+    fail .NotFound { specifier: specifier.clone() }
+}
+
+priv fn load_as_file_or_directory(
+    mut cache: Cache,
+    options: Options,
+    mut ctx: Ctx,
+    path: str,
+    specifier: str,
+) -> Option<str> needs { std.sys.Fs } fails { Error } {
+    if !specifier.ends_with("/") {
+        if load_as_file(mut cache, options, mut ctx, path)? is .Some(found) {
+            return .Some(found.clone())
+        }
+    }
+    if is_dir(mut cache, path, options.symlinks) {
+        if load_as_directory(mut cache, options, mut ctx, path)? is .Some(found) {
+            return .Some(found.clone())
+        }
+    }
+    .None
+}
+
+priv fn load_as_file(
+    mut cache: Cache,
+    options: Options,
+    mut ctx: Ctx,
+    path: str,
+) -> Option<str> needs { std.sys.Fs } fails { Error } {
+    if is_file(mut cache, path, options.symlinks) {
+        return .Some(path.clone())
+    }
+    if !ctx.fully_specified {
+        for ext in options.extensions {
+            let candidate = add_extension(path, ext)
+            if is_file(mut cache, candidate, options.symlinks) {
+                return .Some(candidate)
+            }
+        }
+    }
+    .None
+}
+
+priv fn load_as_directory(
+    mut cache: Cache,
+    options: Options,
+    mut ctx: Ctx,
+    path: str,
+) -> Option<str> needs { std.sys.Fs } fails { Error } {
+    if read_package_json(mut cache, path) is .Some(pkg) {
+        for main_field in pkg_main_fields(pkg, options.main_fields) {
+            let field = if main_field.is_empty() || main_field.starts_with("/") {
+                let tmp = "./"
+                tmp.push(main_field)
+                tmp
+            } else {
+                main_field.clone()
+            }
+            let target = join(path, field)
+            if load_as_file(mut cache, options, mut ctx, target)? is .Some(found) {
+                return .Some(found.clone())
+            }
+            if load_index(mut cache, options, mut ctx, target) is .Some(found) {
+                return .Some(found.clone())
+            }
+        }
+    }
+    load_index(mut cache, options, mut ctx, path)
+}
+
+priv fn load_index(
+    mut cache: Cache,
+    options: Options,
+    mut ctx: Ctx,
+    path: str,
+) -> Option<str> needs { std.sys.Fs } {
+    if ctx.fully_specified {
+        return .None
+    }
+    for main_file in options.main_files {
+        for ext in options.extensions {
+            let candidate = add_name_and_extension(path, main_file, ext)
+            if is_file(mut cache, candidate, options.symlinks) {
+                return .Some(candidate)
+            }
+        }
+    }
+    .None
+}
+
+/// PACKAGE_RESOLVE for bare import targets.
+pub fn package_resolve(
+    mut cache: Cache,
+    options: Options,
+    mut ctx: Ctx,
+    directory: str,
+    specifier: str,
+) -> Option<str> needs { std.sys.Fs } fails { Error } {
+    let parsed = parse_package_specifier(specifier)
+    let package_name = parsed.0
+    let subpath = parsed.1
+    let dot = dot_subpath(subpath)
+    for module_name in options.modules {
+        let dir = directory.clone()
+        loop {
+            if cached_module_directory(mut cache, dir, module_name, options.symlinks) is .Some(module_dir) {
+                let pkg_dir = join(module_dir, package_name)
+                if is_dir(mut cache, pkg_dir, options.symlinks) {
+                    if read_package_json(mut cache, pkg_dir) is .Some(pkg) {
+                        if pkg_exports(pkg) is .Some(exports) {
+                            let matched = package_exports_resolve(mut cache, options, mut ctx, pkg_dir, dot, exports)?
+                            if matched is .Some(path) {
+                                return .Some(path.clone())
+                            }
+                        }
+                        if subpath.is_empty() {
+                            for main_field in pkg_main_fields(pkg, options.main_fields) {
+                                let target = join(pkg_dir, main_field)
+                                if is_file(mut cache, target, options.symlinks) {
+                                    return .Some(target)
+                                }
+                            }
+                        }
+                    }
+                    ctx.fully_specified = false
+                    let found = try {
+                        require(mut cache, options, mut ctx, pkg_dir, dot)?
+                    } catch {
+                        Error.NotFound { .. } => {
+                            let .Some(up) = parent(dir) else { break }
+                            if up == dir { break }
+                            dir = up
+                            continue
+                        }
+                        e => fail e
+                    }
+                    return .Some(found.clone())
+                }
+            }
+            let .Some(up) = parent(dir) else { break }
+            if up == dir {
+                break
+            }
+            dir = up
+        }
+    }
+    fail .NotFound { specifier: specifier.clone() }
+}

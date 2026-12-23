@@ -1,0 +1,24 @@
+namespace oxc
+
+@derive(Eq)
+pub enum Error {
+    NotFound { specifier: str }
+    InvalidPackageConfig { path: str }
+    InvalidPackageTarget { target: str, key: str, path: str }
+    PackagePathNotExported { subpath: str, path: str }
+    PackageImportNotDefined { specifier: str, path: str }
+    InvalidModuleSpecifier { specifier: str }
+    EmptySpecifier
+}
+
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .NotFound { specifier } => "Cannot find module '$specifier'"
+        .InvalidPackageConfig { path } => "Invalid package config $path"
+        .InvalidPackageTarget { target, key, path } => "Invalid package target $target for $key in $path"
+        .PackagePathNotExported { subpath, path } => "Package subpath '$subpath' is not defined by exports in $path"
+        .PackageImportNotDefined { specifier, path } => "Package import '$specifier' is not defined in $path"
+        .InvalidModuleSpecifier { specifier } => "Invalid module specifier '$specifier'"
+        .EmptySpecifier => "Empty specifier"
+    }
+}

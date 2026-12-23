@@ -1,0 +1,25 @@
+./util	OK	/tmp/oxc-resolver-blood-corpus/app/src/util.ts
+./util.ts	OK	/tmp/oxc-resolver-blood-corpus/app/src/util.ts
+./nested	OK	/tmp/oxc-resolver-blood-corpus/app/src/nested/index.tsx
+./data.json	OK	/tmp/oxc-resolver-blood-corpus/app/src/data.json
+./esm.mjs	OK	/tmp/oxc-resolver-blood-corpus/app/src/esm.mjs
+./cjs.cjs	OK	/tmp/oxc-resolver-blood-corpus/app/src/cjs.cjs
+../src/index	OK	/tmp/oxc-resolver-blood-corpus/app/src/index.ts
+./missing	ERR	Cannot find module './missing'
+foo	OK	/tmp/oxc-resolver-blood-corpus/app/node_modules/foo/lib/index.mjs
+foo/lib/extra	OK	/tmp/oxc-resolver-blood-corpus/app/node_modules/foo/lib/extra.js
+exp	OK	/tmp/oxc-resolver-blood-corpus/app/node_modules/exp/esm.js
+exp/feat/one	OK	/tmp/oxc-resolver-blood-corpus/app/node_modules/exp/feat/one.js
+@scope/pkg	OK	/tmp/oxc-resolver-blood-corpus/app/node_modules/@scope/pkg/index.js
+@scope/pkg/sub	OK	/tmp/oxc-resolver-blood-corpus/app/node_modules/@scope/pkg/sub.js
+bar	OK	/tmp/oxc-resolver-blood-corpus/app/node_modules/.pnpm/bar@1.0.0/node_modules/bar/index.js
+onlyindex	OK	/tmp/oxc-resolver-blood-corpus/app/node_modules/onlyindex/index.js
+#internal	OK	/tmp/oxc-resolver-blood-corpus/app/src/hidden.ts
+#feat/alpha	OK	/tmp/oxc-resolver-blood-corpus/app/src/features/alpha.ts
+@lib/math	OK	/tmp/oxc-resolver-blood-corpus/app/src/lib/math.ts
+@app	OK	/tmp/oxc-resolver-blood-corpus/app/src/index.ts
+not-a-package	ERR	Cannot find module 'not-a-package'
+./file	OK	/tmp/oxc-resolver-blood-corpus/app/src/deep/file.ts
+local	OK	/tmp/oxc-resolver-blood-corpus/app/src/deep/node_modules/local/index.js
+./src/index.ts	OK	/tmp/oxc-resolver-blood-corpus/app/src/index.ts
+/this/does/not/exist	ERR	Cannot find module '/this/does/not/exist'
