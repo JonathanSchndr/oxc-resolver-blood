@@ -1,15 +1,44 @@
 namespace oxc
 
-pub fn load_tsconfig(mut cache: Cache, path: str) -> Option<TsConfig> needs { std.sys.Fs } {
+pub fn ensure_tsconfig(mut cache: Cache, path: str) needs { std.sys.Fs } {
     if path.is_empty() {
-        return .None
+        cache.active_tsconfig = .None
+        cache.active_tsconfig_ready = true
+        cache.active_tsconfig_path = ""
+        return
     }
-    if cache.tsconfigs.get_cloned(path) is .Some(hit) {
-        return hit
+    if cache.active_tsconfig_ready && cache.active_tsconfig_path == path {
+        return
+    }
+    if cache.tsconfigs.get_cloned_str(path) is .Some(hit) {
+        cache.active_tsconfig = hit
+        cache.active_tsconfig_path = path.clone()
+        cache.active_tsconfig_ready = true
+        return
     }
     let loaded = load_tsconfig_uncached(mut cache, path, 0)
     cache.tsconfigs.insert(path.clone(), loaded.clone())
-    loaded
+    cache.active_tsconfig = loaded
+    cache.active_tsconfig_path = path.clone()
+    cache.active_tsconfig_ready = true
+}
+
+pub fn cached_path_alias(cache: Cache, specifier: str) -> Vec<str> {
+    if cache.active_tsconfig is .Some(cfg) {
+        return resolve_path_alias(cfg, specifier)
+    }
+    []
+}
+
+pub fn cached_base_url(cache: Cache, specifier: str) -> Option<str> {
+    if cache.active_tsconfig is .Some(cfg) {
+        return resolve_base_url(cfg, specifier)
+    }
+    .None
+}
+
+pub fn has_active_tsconfig(cache: Cache) -> bool {
+    cache.active_tsconfig is .Some(_)
 }
 
 priv fn load_tsconfig_uncached(mut cache: Cache, path: str, depth: u64) -> Option<TsConfig> needs { std.sys.Fs } {

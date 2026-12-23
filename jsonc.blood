@@ -111,6 +111,18 @@ pub fn parse_jsonc(text: str) -> std.json.Value fails { std.json.Bad } {
     std.json.Value.parse(strip_jsonc(text))?
 }
 
+pub fn parse_package_json(text: str) -> std.json.Value fails { std.json.Bad } {
+    try {
+        return std.json.Value.parse(text)?
+    } catch {
+        std.json.Bad { .. } => parse_jsonc(text)?
+    }
+}
+
+pub fn json_field_exists(v: std.json.Value, key: str) -> bool {
+    v.get_view(key) is .Some(_)
+}
+
 pub fn json_field(v: std.json.Value, key: str) -> Option<std.json.Value> {
     if v.get_view(key) is .Some(found) {
         return .Some(found.to_owned())

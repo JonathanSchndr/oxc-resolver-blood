@@ -20,6 +20,28 @@ pub fn join(base: str, child: str) -> str {
     std.path.normalize(std.path.join(base, child))
 }
 
+/// Join without a full normalize when `child` is a single normal segment.
+pub fn join_fast(base: str, child: str) -> str {
+    if child.is_empty() {
+        return base.clone()
+    }
+    if child.starts_with("/") {
+        return normalize(child)
+    }
+    if child == "." {
+        return base.clone()
+    }
+    if !child.contains("/") && !child.contains("..") && child != "." {
+        let out = base.clone()
+        if !out.ends_with("/") {
+            out.push("/")
+        }
+        out.push(child)
+        return out
+    }
+    join(base, child)
+}
+
 pub fn parent(p: str) -> Option<str> {
     try {
         .Some(std.path.parent(p)?)
@@ -108,6 +130,25 @@ pub fn strip_query_fragment(specifier: str) -> str {
         i += 1
     }
     specifier.clone()
+}
+
+pub fn has_query_or_fragment(specifier: str) -> bool {
+    let b: [u8] = specifier
+    let skip: u64 = 0
+    if b.len() > 0 {
+        let c = b[0]
+        if c == '/' || c == '.' || c == '#' {
+            skip = 1
+        }
+    }
+    let i = skip
+    while i < b.len() {
+        if b[i] == '?' || b[i] == '#' {
+            return true
+        }
+        i += 1
+    }
+    false
 }
 
 pub fn inside_node_modules(p: str) -> bool {

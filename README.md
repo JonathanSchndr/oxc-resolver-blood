@@ -34,7 +34,7 @@ rustc --version
 Build both resolvers in release mode:
 
 ```sh
-blood build -o oxc-resolver-blood
+blood build --lto thin --opt 3 -o oxc-resolver-blood
 cargo build --release --manifest-path bench/rust-oxc-resolver/Cargo.toml
 ```
 
@@ -80,15 +80,17 @@ Cold mode creates a fresh resolver / clears the Blood cache on every iteration. 
 
 | Mode | Blood elapsed | Blood ops/sec | Rust `oxc_resolver` elapsed | Rust ops/sec |
 |---|---|---|---|---|
-| Cold / uncached | 299.600 ms | 83444.7 | 218.566 ms | 114382.1 |
-| Warm / cached | 199.171 ms | 125520.5 | 30.777 ms | 812282.4 |
+| Cold / uncached | 237.589 ms | 105223.7 | 228.561 ms | 109380.1 |
+| Warm / cached | 34.960 ms | 715111.8 | 25.145 ms | 994249.7 |
 
 | Binary | Size |
 |---|---|
-| Blood `oxc-resolver-blood` | 411992 bytes |
+| Blood `oxc-resolver-blood` | 436568 bytes |
 | Rust `rust-oxc-resolver` | 1347120 bytes |
 
-ops/sec is `resolved / (elapsed_ns / 1e9)` from the measured nanosecond totals. Earlier shorter runs are kept in `results/bench.txt` and `results/bench-rerun.txt`.
+ops/sec is `resolved / (elapsed_ns / 1e9)` from the measured nanosecond totals. Additional 1000-iteration runs are in `results/bench-run1.txt` and `results/bench-run2.txt`. Cold timings on this machine moved around by tens of milliseconds between runs; some of those runs had Blood ahead of Rust, and the published run above has Rust slightly ahead. Warm mode is now close to Rust instead of about 6.5x slower.
+
+The first implementation was limited by a followed-`stat` cache that never hit, so warm runs repeated thousands of `newfstatat` calls. The current cache stores lstat and followed kinds separately, caches realpath by walking parents and only `readlink`ing actual symlinks, and keeps parsed `package.json` / `tsconfig.json` plus `node_modules` directory lookups. Path joins use a single-segment fast path, package metadata fields are extracted once, and the Blood binary is built with `--lto thin --opt 3`.
 
 ## Layout
 

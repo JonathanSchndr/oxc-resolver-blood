@@ -24,8 +24,11 @@ priv fn require(
     if ctx.depth > 32 {
         fail .NotFound { specifier: specifier.clone() }
     }
-    let parsed = strip_query_fragment(specifier)
-    require_without_parse(mut cache, options, mut ctx, directory, parsed)?
+    if has_query_or_fragment(specifier) {
+        let parsed = strip_query_fragment(specifier)
+        return require_without_parse(mut cache, options, mut ctx, directory, parsed)?
+    }
+    require_without_parse(mut cache, options, mut ctx, directory, specifier)?
 }
 
 priv fn require_without_parse(
@@ -35,16 +38,17 @@ priv fn require_without_parse(
     directory: str,
     specifier: str,
 ) -> str needs { std.sys.Fs } fails { Error } {
-    if load_tsconfig(mut cache, options.tsconfig) is .Some(cfg) {
-        if !inside_node_modules(directory) {
-            let mapped = resolve_path_alias(cfg, specifier)
+    if !options.tsconfig.is_empty() {
+        ensure_tsconfig(mut cache, options.tsconfig)
+        if has_active_tsconfig(cache) && !inside_node_modules(directory) {
+            let mapped = cached_path_alias(cache, specifier)
             for candidate in mapped {
                 if load_as_file_or_directory(mut cache, options, mut ctx, candidate, ".")? is .Some(path) {
                     return path.clone()
                 }
             }
             if !is_relative_spec(specifier) {
-                if resolve_base_url(cfg, specifier) is .Some(base) {
+                if cached_base_url(cache, specifier) is .Some(base) {
                     if load_as_file_or_directory(mut cache, options, mut ctx, base, ".")? is .Some(path) {
                         return path.clone()
                     }
@@ -148,7 +152,7 @@ priv fn load_node_modules(
         let dir = directory.clone()
         loop {
             if is_dir(mut cache, dir, options.symlinks) {
-                if module_directory(mut cache, dir, module_name, options.symlinks) is .Some(module_dir) {
+                if cached_module_directory(mut cache, dir, module_name, options.symlinks) is .Some(module_dir) {
                     if !package_name.is_empty() {
                         let pkg_dir = join(module_dir, package_name)
                         if is_dir(mut cache, pkg_dir, options.symlinks) {
@@ -191,17 +195,6 @@ priv fn load_node_modules(
             }
             dir = up
         }
-    }
-    .None
-}
-
-priv fn module_directory(mut cache: Cache, dir: str, module_name: str, follow: bool) -> Option<str> needs { std.sys.Fs } {
-    if file_name(dir) == module_name {
-        return .Some(dir.clone())
-    }
-    let candidate = std.path.join(dir, module_name)
-    if is_dir(mut cache, candidate, follow) {
-        return .Some(candidate)
     }
     .None
 }
@@ -341,7 +334,7 @@ pub fn package_resolve(
     for module_name in options.modules {
         let dir = directory.clone()
         loop {
-            if module_directory(mut cache, dir, module_name, options.symlinks) is .Some(module_dir) {
+            if cached_module_directory(mut cache, dir, module_name, options.symlinks) is .Some(module_dir) {
                 let pkg_dir = join(module_dir, package_name)
                 if is_dir(mut cache, pkg_dir, options.symlinks) {
                     if read_package_json(mut cache, pkg_dir) is .Some(pkg) {

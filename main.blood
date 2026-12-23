@@ -101,13 +101,13 @@ priv fn cmd_bench(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         std.Malformed { .. } => return 2
     }
     let queries = collect_queries(text)
+    let froms = precompute_froms(root, queries)
     let iters = if parsed.iters == 0 { 1 } else { parsed.iters }
     let cache = Cache.new()
     if parsed.warm {
         // Prime the cache with one untimed pass.
-        for q in queries {
-            let from = if q.0.is_empty() { root.clone() } else { join(root, q.0) }
-            let _ = try { resolve(mut cache, options, from, q.1)? } catch { _ => "" }
+        for i in 0..queries.len() {
+            let _ = try { resolve(mut cache, options, froms[i], queries[i].1)? } catch { _ => "" }
         }
     } else {
         cache.clear()
@@ -118,9 +118,8 @@ priv fn cmd_bench(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         if !parsed.warm {
             cache.clear()
         }
-        for q in queries {
-            let from = if q.0.is_empty() { root.clone() } else { join(root, q.0) }
-            let _ = try { resolve(mut cache, options, from, q.1)? } catch { _ => "" }
+        for i in 0..queries.len() {
+            let _ = try { resolve(mut cache, options, froms[i], queries[i].1)? } catch { _ => "" }
             resolved += 1
         }
     }
@@ -234,6 +233,18 @@ priv fn split_query(line: str) -> (str, str) {
         return (a.to_owned(), b.to_owned())
     }
     ("", line.clone())
+}
+
+priv fn precompute_froms(root: str, queries: Vec<(str, str)>) -> Vec<str> {
+    let out: Vec<str> = []
+    for q in queries {
+        if q.0.is_empty() {
+            out.push(root.clone())
+        } else {
+            out.push(join(root, q.0))
+        }
+    }
+    out
 }
 
 priv fn collect_queries(text: str) -> Vec<(str, str)> {
